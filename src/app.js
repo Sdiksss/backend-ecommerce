@@ -16,6 +16,13 @@ app.use(helmet({
 }));
 app.use(cors());
 
+
+//  Ruta de comprobación de salud 
+app.get('/health', (req, res) => {
+    return res.status(200).send('OK');
+});
+
+
 app.use(router);
 app.get('/', (req, res) => {
     return res.send("Welcome to express!");
