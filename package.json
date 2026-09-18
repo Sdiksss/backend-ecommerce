@@ -8,7 +8,8 @@
     "dev": "nodemon src/server",
     "test": "jest --detectOpenHandles",
     "migrate:reset": "node ./src/tests/testMigrate.js",
-    "pretest": "npm run migrate:reset"
+    "pretest": "npm run migrate:reset",
+    "seed": "node utils/seedAdmin.js"
   },
   "keywords": [],
   "author": "",

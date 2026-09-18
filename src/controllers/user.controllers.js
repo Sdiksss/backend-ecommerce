@@ -71,23 +71,6 @@ const me = catchError(async(req, res)=> {
 
 
 
-// async function createAdmin() {
-//   const hashedPassword = await bcrypt.hash('Admin1234', 10);
-
-//   await User.create({
-//     firstName: 'Admin',
-//     lastName: 'Principal',
-//     email: 'admin@example.com',
-//     password: hashedPassword,
-//     gender: 'OTHER',
-//     role: 'admin' // fuerza el rol
-//   });
-
-//   console.log('Admin creado con éxito');
-// }
-
-// createAdmin();
-
 
 
 module.exports = {
