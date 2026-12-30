@@ -9,7 +9,7 @@
     "test": "jest --detectOpenHandles",
     "migrate:reset": "node ./src/tests/testMigrate.js",
     "pretest": "npm run migrate:reset",
-    "seed": "node utils/seedAdmin.js"
+    "seed": "node src/utils/seedAdmin.js"
   },
   "keywords": [],
   "author": "",

@@ -8,7 +8,8 @@ const User = sequelize.define('user', {
     },
     lastName: {
         type: DataTypes.STRING,
-        allowNull: false
+        allowNull: false,
+        defaultValue: ''
     },
     email: {
         type: DataTypes.STRING,
@@ -20,17 +21,31 @@ const User = sequelize.define('user', {
     },
     password: {
         type: DataTypes.STRING,
-        allowNull: false
+        allowNull: true
     },
     gender: {
-        type: DataTypes.ENUM(['MALE', 'FEMALE', 'OTHER']),
-        allowNull: false
+        type: DataTypes.ENUM('MALE', 'FEMALE', 'OTHER'),
+        allowNull: false,
+        defaultValue: 'OTHER'
     },
     role: {
-        type: DataTypes.ENUM(['admin', 'user']),
+        type: DataTypes.ENUM('admin', 'seller', 'warehouse', 'user'),
         allowNull: false,
         defaultValue: 'user'
     },
+    authProvider: {
+        type: DataTypes.ENUM('local', 'google', 'github'),
+        allowNull: false,
+        defaultValue: 'local'
+    },
+    providerId: {
+        type: DataTypes.STRING,
+        allowNull: true
+    },
+    avatar: {
+        type: DataTypes.STRING,
+        allowNull: true
+    }
     //categoryId
 });
 

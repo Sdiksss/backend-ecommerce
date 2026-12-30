@@ -8,6 +8,10 @@ purchaseItemRouter.route('/purchaseItems')
     .get(verifyJWT, getAll)
     .post(verifyJWT, create);
 
+purchaseItemRouter.route('/purchases')
+    .get(verifyJWT, getAll)
+    .post(verifyJWT, create);
+
 purchaseItemRouter.route('/purchaseItems/:id')
     .get(verifyJWT, getOne)
     .delete(verifyJWT, remove)

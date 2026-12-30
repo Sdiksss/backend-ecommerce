@@ -42,6 +42,7 @@ const Product = sequelize.define('product', {
         get() {
             return {
                 dimensions: this.dimensions,
+                brand: this.brand,
                 color: this.color,
                 material: this.material,
                 description: this.description // Opcional: incluirla aquí también

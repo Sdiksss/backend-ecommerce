@@ -5,7 +5,7 @@ const app = require('../app')
 const main = async () => {
     try {
         // Acciones a ejecutar antes de los tests
-        sequelize.sync();
+        await sequelize.sync();
 
         const user = {
             firstName: 'testV2',

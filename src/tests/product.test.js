@@ -11,23 +11,22 @@ beforeAll(async () => {
 
 test('GET  /products', async () => {
     const res = await request(app).get('/products')
-    expect(res.body).toBeInstanceOf(Array)
+    expect(res.body.results).toBeInstanceOf(Array)
     expect(res.status).toBe(200)
 })
 
 test('POST /products ', async () => {
     const body = {
         "title": "product.title",
-        "price": "product.price",
-        "stock": "5",
+        "price": 99.99,
+        "stock": 5,
         "description": "product.description",
-        "image": "product.image",
         "categoryId": null
     }
     const res = await request(app).post('/products')
         .send(body)
         .set('Authorization', `Bearer ${token}`)
-    id = (await res).body.id;
+    id = res.body.id;
     expect(res.status).toBe(201)
     expect(res.body.id).toBeDefined()
 })

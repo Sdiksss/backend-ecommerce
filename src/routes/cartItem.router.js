@@ -1,15 +1,18 @@
-const { getAll, create, getOne, remove, update } = require('../controllers/cartItem.controllers');
+const { getAll, create, merge, getOne, remove, update } = require('../controllers/cartItem.controllers');
 const express = require('express');
 const verifyJWT = require('../utils/verifyJWT');
 
 const cartItemRouter = express.Router();
 
 cartItemRouter.route('/cartItems')
-    .get(getAll)
+    .get(verifyJWT, getAll)
     .post(verifyJWT, create);
 
+cartItemRouter.route('/cartItems/merge')
+    .post(verifyJWT, merge);
+
 cartItemRouter.route('/cartItems/:id')
-    .get(getOne)
+    .get(verifyJWT, getOne)
     .delete(verifyJWT, remove)
     .put(verifyJWT, update);
 
