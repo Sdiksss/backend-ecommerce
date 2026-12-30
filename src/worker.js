@@ -1523,6 +1523,116 @@ app.delete('/purchaseItems/:id', verifyJWT, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// Promotions (Banners promocionales dinámicos del slider principal)
+// ---------------------------------------------------------------------------
+const ALLOWED_PROMO_THEMES = ['slate', 'indigo', 'emerald', 'amber'];
+
+app.get('/promotions', async (c) => {
+  const sql = getSql(c);
+  const wantAll = c.req.query('all') === 'true' || c.req.query('all') === '1';
+  if (wantAll) {
+    const authHeader = c.req.header('authorization') || c.req.header('Authorization');
+    if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+      try {
+        const token = authHeader.slice(7).trim();
+        const secret = c.env?.TOKEN_SECRET || 'default_dev_secret';
+        const payload = await jwtVerify(token, secret, 'HS256');
+        const role = payload?.user?.role;
+        if (['admin', 'seller', 'warehouse'].includes(role)) {
+          const allRows = await sql`
+            SELECT id, tag, title, subtitle, "ctaText", "ctaLink", "imageUrl", theme, active, "sortOrder", "createdAt", "updatedAt"
+            FROM "promotions"
+            ORDER BY "sortOrder" ASC, id ASC
+          `;
+          return c.json(allRows);
+        }
+      } catch {
+        // Fallback to active-only public list
+      }
+    }
+  }
+
+  const rows = await sql`
+    SELECT id, tag, title, subtitle, "ctaText", "ctaLink", "imageUrl", theme, active, "sortOrder", "createdAt", "updatedAt"
+    FROM "promotions"
+    WHERE active = true
+    ORDER BY "sortOrder" ASC, id ASC
+  `;
+  return c.json(rows);
+});
+
+app.post('/promotions', verifyJWT, requireRole(['admin', 'warehouse', 'seller']), async (c) => {
+  const sql = getSql(c);
+  const body = await c.req.json();
+  const title = String(body?.title || '').trim();
+  if (!title) {
+    return c.json({ message: 'El título de la promoción es obligatorio' }, 400);
+  }
+  const tag = String(body?.tag || 'Promoción').trim().slice(0, 60);
+  const subtitle = body?.subtitle ? String(body.subtitle).trim().slice(0, 320) : '';
+  const ctaText = body?.ctaText ? String(body.ctaText).trim().slice(0, 60) : 'Explorar';
+  const ctaLink = body?.ctaLink ? String(body.ctaLink).trim().slice(0, 255) : '/';
+  const imageUrl = body?.imageUrl ? String(body.imageUrl).trim() : null;
+  const theme = ALLOWED_PROMO_THEMES.includes(body?.theme) ? body.theme : 'slate';
+  const active = body?.active !== undefined ? Boolean(body.active) : true;
+  const sortOrder = Number.isFinite(Number(body?.sortOrder)) ? parseInt(body.sortOrder, 10) : 0;
+  const now = new Date().toISOString();
+
+  const rows = await sql`
+    INSERT INTO "promotions" (tag, title, subtitle, "ctaText", "ctaLink", "imageUrl", theme, active, "sortOrder", "createdAt", "updatedAt")
+    VALUES (${tag}, ${title.slice(0, 180)}, ${subtitle}, ${ctaText}, ${ctaLink}, ${imageUrl}, ${theme}, ${active}, ${sortOrder}, ${now}, ${now})
+    RETURNING *
+  `;
+  return c.json(rows[0], 201);
+});
+
+app.put('/promotions/:id', verifyJWT, requireRole(['admin', 'warehouse', 'seller']), async (c) => {
+  const sql = getSql(c);
+  const id = parseInt(c.req.param('id'), 10);
+  const existing = await sql`SELECT * FROM "promotions" WHERE id = ${id}`;
+  if (!existing.length) return c.json({ message: 'Promoción no encontrada' }, 404);
+  const cur = existing[0];
+  const body = await c.req.json();
+  const now = new Date().toISOString();
+
+  const nextTag = body.tag !== undefined ? String(body.tag).trim().slice(0, 60) : cur.tag;
+  const nextTitle = body.title !== undefined ? String(body.title).trim().slice(0, 180) : cur.title;
+  const nextSubtitle = body.subtitle !== undefined ? String(body.subtitle).trim().slice(0, 320) : cur.subtitle;
+  const nextCtaText = body.ctaText !== undefined ? String(body.ctaText).trim().slice(0, 60) : cur.ctaText;
+  const nextCtaLink = body.ctaLink !== undefined ? String(body.ctaLink).trim().slice(0, 255) : cur.ctaLink;
+  const nextImageUrl = body.imageUrl !== undefined ? (body.imageUrl ? String(body.imageUrl).trim() : null) : cur.imageUrl;
+  const nextTheme = body.theme !== undefined && ALLOWED_PROMO_THEMES.includes(body.theme) ? body.theme : cur.theme;
+  const nextActive = body.active !== undefined ? Boolean(body.active) : cur.active;
+  const nextSort = body.sortOrder !== undefined && Number.isFinite(Number(body.sortOrder)) ? parseInt(body.sortOrder, 10) : cur.sortOrder;
+
+  const rows = await sql`
+    UPDATE "promotions"
+    SET
+      tag = ${nextTag},
+      title = ${nextTitle},
+      subtitle = ${nextSubtitle},
+      "ctaText" = ${nextCtaText},
+      "ctaLink" = ${nextCtaLink},
+      "imageUrl" = ${nextImageUrl},
+      theme = ${nextTheme},
+      active = ${nextActive},
+      "sortOrder" = ${nextSort},
+      "updatedAt" = ${now}
+    WHERE id = ${id}
+    RETURNING *
+  `;
+  return c.json(rows[0]);
+});
+
+app.delete('/promotions/:id', verifyJWT, requireRole(['admin', 'warehouse', 'seller']), async (c) => {
+  const sql = getSql(c);
+  const id = parseInt(c.req.param('id'), 10);
+  const deleted = await sql`DELETE FROM "promotions" WHERE id = ${id} RETURNING id`;
+  if (!deleted.length) return c.body(null, 404);
+  return c.body(null, 204);
+});
+
+// ---------------------------------------------------------------------------
 // Global error handler
 // ---------------------------------------------------------------------------
 app.onError((err, c) => {
