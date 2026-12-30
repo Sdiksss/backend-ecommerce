@@ -42,6 +42,15 @@ const PurchaseItem = sequelize.define('purchaseItem', {
         type: DataTypes.INTEGER,
         allowNull: false,
         defaultValue: 1
+    },
+    orderSource: {
+        type: DataTypes.STRING(20),
+        allowNull: false,
+        defaultValue: 'online'
+    },
+    sellerName: {
+        type: DataTypes.STRING(120),
+        allowNull: true
     }
 });
 

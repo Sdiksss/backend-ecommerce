@@ -146,16 +146,20 @@ const requireRole = (roles) => {
 // ---------------------------------------------------------------------------
 // Formatters matching Sequelize JSON output
 // ---------------------------------------------------------------------------
-const formatProduct = (row, categoryMap, imagesMap) => {
+const formatProduct = (row, categoryMap, imagesMap, ratingsMap) => {
   const category =
     row.categoryId != null ? categoryMap.get(row.categoryId) || null : null;
   const images = imagesMap.get(row.id) || [];
+  const ratingInfo = ratingsMap?.get(row.id) || { avg: 0, count: 0 };
   return {
     id: row.id,
     title: row.title,
     price: Number(row.price),
     stock: Number(row.stock),
     description: row.description,
+    barcode: row.barcode ?? null,
+    ratingAvg: Number(ratingInfo.avg) || 0,
+    reviewCount: Number(ratingInfo.count) || 0,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     categoryId: row.categoryId,
@@ -177,11 +181,12 @@ const hydrateProducts = async (sql, productRows) => {
     ...new Set(productRows.map((p) => p.categoryId).filter((id) => id != null)),
   ];
 
-  const [catRows, imgRows] = await Promise.all([
+  const [catRows, imgRows, revRows] = await Promise.all([
     categoryIds.length
       ? sql`SELECT id, name, "createdAt", "updatedAt" FROM "categories" WHERE id = ANY(${categoryIds})`
       : Promise.resolve([]),
     sql`SELECT id, url, "productId" FROM "images" WHERE "productId" = ANY(${productIds}) ORDER BY id ASC`,
+    sql`SELECT "productId", ROUND(AVG(rating)::numeric, 1) AS avg, COUNT(*)::int AS count FROM "reviews" WHERE "productId" = ANY(${productIds}) GROUP BY "productId"`,
   ]);
 
   const categoryMap = new Map(catRows.map((c) => [c.id, c]));
@@ -190,8 +195,11 @@ const hydrateProducts = async (sql, productRows) => {
     if (!imagesMap.has(img.productId)) imagesMap.set(img.productId, []);
     imagesMap.get(img.productId).push(img);
   }
+  const ratingsMap = new Map(
+    revRows.map((r) => [r.productId, { avg: Number(r.avg) || 0, count: Number(r.count) || 0 }])
+  );
 
-  return productRows.map((p) => formatProduct(p, categoryMap, imagesMap));
+  return productRows.map((p) => formatProduct(p, categoryMap, imagesMap, ratingsMap));
 };
 
 const fetchHydratedCart = async (sql, userId, productIdFilter = null) => {
@@ -356,11 +364,33 @@ const unpackProductSpecs = (body) => {
   return data;
 };
 
+const generateEan13 = (seedNumber) => {
+  const base12 = `775${String(seedNumber).padStart(9, '0').slice(-9)}`;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(base12[i]) * (i % 2 === 0 ? 1 : 3);
+  const check = (10 - (sum % 10)) % 10;
+  return `${base12}${check}`;
+};
+
+const getOptionalAuthUser = async (c) => {
+  const authHeader = c.req.header('authorization') || c.req.header('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const secret = c.env?.TOKEN_SECRET || 'default_dev_secret';
+  try {
+    const decoded = await jwtVerify(token, secret, 'HS256');
+    return decoded?.user || null;
+  } catch {
+    return null;
+  }
+};
+
 app.get('/products', async (c) => {
   const sql = getSql(c);
   const categoryIdParam = c.req.query('categoryId');
   const titleParam = c.req.query('title');
   const descriptionParam = c.req.query('description');
+  const barcodeParam = c.req.query('barcode');
   const offsetParam = c.req.query('offset');
   const perPageParam = c.req.query('perPage');
 
@@ -370,6 +400,7 @@ app.get('/products', async (c) => {
       : null;
   const titleLike = titleParam ? `%${titleParam}%` : null;
   const descLike = descriptionParam ? `%${descriptionParam}%` : null;
+  const barcodeExact = barcodeParam ? barcodeParam.trim() : null;
   const offset =
     offsetParam !== undefined && !Number.isNaN(parseInt(offsetParam, 10))
       ? parseInt(offsetParam, 10)
@@ -382,8 +413,9 @@ app.get('/products', async (c) => {
   const allMatching = await sql`
     SELECT * FROM "products"
     WHERE (${categoryId}::int IS NULL OR "categoryId" = ${categoryId})
-      AND (${titleLike}::text IS NULL OR title ILIKE ${titleLike})
+      AND (${titleLike}::text IS NULL OR title ILIKE ${titleLike} OR barcode ILIKE ${titleLike})
       AND (${descLike}::text IS NULL OR description ILIKE ${descLike})
+      AND (${barcodeExact}::text IS NULL OR barcode = ${barcodeExact})
     ORDER BY id ASC
   `;
 
@@ -393,6 +425,143 @@ app.get('/products', async (c) => {
 
   const results = await hydrateProducts(sql, sliced);
   return c.json({ total, results });
+});
+
+app.get('/products/barcode/:code', async (c) => {
+  const sql = getSql(c);
+  const code = decodeURIComponent(c.req.param('code')).trim();
+  if (!code) return c.json({ message: 'Código de barras requerido' }, 400);
+  const rows = await sql`SELECT * FROM "products" WHERE barcode = ${code} LIMIT 1`;
+  if (!rows.length) {
+    return c.json({ message: `No se encontró producto con código ${code}` }, 404);
+  }
+  const [hydrated] = await hydrateProducts(sql, rows);
+  return c.json(hydrated);
+});
+
+app.get('/products/:id/reviews', async (c) => {
+  const sql = getSql(c);
+  const productId = parseInt(c.req.param('id'), 10);
+  if (Number.isNaN(productId)) return c.json({ message: 'ID inválido' }, 400);
+
+  const authUser = await getOptionalAuthUser(c);
+
+  const revRows = await sql`
+    SELECT r.id, r.rating, r.comment, r."userId", r."productId", r."createdAt", r."updatedAt",
+           u."firstName", u."lastName", u.avatar
+    FROM "reviews" r
+    JOIN "users" u ON u.id = r."userId"
+    WHERE r."productId" = ${productId}
+    ORDER BY r."createdAt" DESC
+  `;
+
+  const count = revRows.length;
+  const average = count
+    ? Math.round((revRows.reduce((s, r) => s + Number(r.rating), 0) / count) * 10) / 10
+    : 0;
+
+  const distribution = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  for (const r of revRows) {
+    const k = Math.max(1, Math.min(5, Number(r.rating)));
+    distribution[k] = (distribution[k] || 0) + 1;
+  }
+
+  let canReview = false;
+  let userReview = null;
+
+  if (authUser?.id) {
+    const bought = await sql`
+      SELECT id FROM "purchaseItems"
+      WHERE "userId" = ${authUser.id}
+        AND "productId" = ${productId}
+        AND status != 'cancelled'
+      LIMIT 1
+    `;
+    canReview = bought.length > 0;
+    userReview = revRows.find((r) => Number(r.userId) === Number(authUser.id)) || null;
+  }
+
+  const reviews = revRows.map((r) => ({
+    id: r.id,
+    rating: Number(r.rating),
+    comment: r.comment,
+    userId: r.userId,
+    productId: r.productId,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    authorName: `${r.firstName || ''} ${r.lastName || ''}`.trim() || 'Comprador verificado',
+    authorAvatar: r.avatar || null,
+    verifiedBuyer: true,
+  }));
+
+  return c.json({ average, count, distribution, canReview, userReview, reviews });
+});
+
+app.post('/products/:id/reviews', verifyJWT, async (c) => {
+  const sql = getSql(c);
+  const user = c.get('user');
+  const productId = parseInt(c.req.param('id'), 10);
+  if (Number.isNaN(productId)) return c.json({ message: 'Producto inválido' }, 400);
+
+  const body = (await c.req.json()) || {};
+  const rating = parseInt(body.rating, 10);
+  const comment = String(body.comment || '').trim().slice(0, 1000);
+
+  if (Number.isNaN(rating) || rating < 1 || rating > 5) {
+    return c.json({ message: 'La calificación debe ser entre 1 y 5 estrellas' }, 400);
+  }
+
+  // Solo compradores verificados (con compra no cancelada) pueden valorar
+  const bought = await sql`
+    SELECT id FROM "purchaseItems"
+    WHERE "userId" = ${user.id}
+      AND "productId" = ${productId}
+      AND status != 'cancelled'
+    LIMIT 1
+  `;
+  if (!bought.length) {
+    return c.json(
+      { message: 'Solo los clientes que compraron este producto pueden dejar una valoración' },
+      403
+    );
+  }
+
+  const now = new Date().toISOString();
+  const inserted = await sql`
+    INSERT INTO "reviews" (rating, comment, "userId", "productId", "createdAt", "updatedAt")
+    VALUES (${rating}, ${comment}, ${user.id}, ${productId}, ${now}, ${now})
+    ON CONFLICT ("userId", "productId")
+    DO UPDATE SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, "updatedAt" = EXCLUDED."updatedAt"
+    RETURNING *
+  `;
+
+  const stats = await sql`
+    SELECT ROUND(AVG(rating)::numeric, 1) AS avg, COUNT(*)::int AS count
+    FROM "reviews"
+    WHERE "productId" = ${productId}
+  `;
+
+  return c.json(
+    {
+      review: {
+        ...inserted[0],
+        rating: Number(inserted[0].rating),
+        authorName: `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Comprador verificado',
+        verifiedBuyer: true,
+      },
+      average: Number(stats[0]?.avg) || 0,
+      count: Number(stats[0]?.count) || 0,
+    },
+    201
+  );
+});
+
+app.delete('/products/:id/reviews', verifyJWT, async (c) => {
+  const sql = getSql(c);
+  const user = c.get('user');
+  const productId = parseInt(c.req.param('id'), 10);
+  await sql`DELETE FROM "reviews" WHERE "userId" = ${user.id} AND "productId" = ${productId}`;
+  return c.body(null, 204);
 });
 
 app.get('/products/:id', async (c) => {
@@ -411,13 +580,15 @@ app.post('/products', verifyJWT, async (c) => {
     return c.json({ message: 'title, price, stock y description son requeridos' }, 400);
   }
   const now = new Date().toISOString();
-  const rows = await sql`
-    INSERT INTO "products" (title, price, stock, description, dimensions, brand, color, material, "categoryId", "createdAt", "updatedAt")
+  const cleanBarcode = body.barcode ? String(body.barcode).trim().slice(0, 64) : null;
+  let rows = await sql`
+    INSERT INTO "products" (title, price, stock, description, barcode, dimensions, brand, color, material, "categoryId", "createdAt", "updatedAt")
     VALUES (
       ${String(body.title).trim()},
       ${Number(body.price)},
       ${parseInt(body.stock, 10) || 0},
       ${String(body.description)},
+      ${cleanBarcode},
       ${body.dimensions ?? null},
       ${body.brand ?? null},
       ${body.color ?? null},
@@ -428,6 +599,11 @@ app.post('/products', verifyJWT, async (c) => {
     )
     RETURNING *
   `;
+  // Si no se especificó código de barras, asignar EAN-13 interno automáticamente
+  if (!rows[0].barcode) {
+    const autoCode = generateEan13(rows[0].id);
+    rows = await sql`UPDATE "products" SET barcode = ${autoCode} WHERE id = ${rows[0].id} RETURNING *`;
+  }
   const [hydrated] = await hydrateProducts(sql, rows);
   return c.json(hydrated, 201);
 });
@@ -440,6 +616,10 @@ app.put('/products/:id', verifyJWT, async (c) => {
   const cur = existing[0];
   const body = unpackProductSpecs(await c.req.json());
   const now = new Date().toISOString();
+  const nextBarcode =
+    body.barcode !== undefined
+      ? (body.barcode ? String(body.barcode).trim().slice(0, 64) : null)
+      : cur.barcode;
 
   const rows = await sql`
     UPDATE "products"
@@ -448,6 +628,7 @@ app.put('/products/:id', verifyJWT, async (c) => {
       price = ${body.price !== undefined ? Number(body.price) : cur.price},
       stock = ${body.stock !== undefined ? parseInt(body.stock, 10) : cur.stock},
       description = ${body.description !== undefined ? String(body.description) : cur.description},
+      barcode = ${nextBarcode},
       dimensions = ${body.dimensions !== undefined ? body.dimensions : cur.dimensions},
       brand = ${body.brand !== undefined ? body.brand : cur.brand},
       color = ${body.color !== undefined ? body.color : cur.color},
@@ -1046,11 +1227,13 @@ const hydratePurchaseRows = async (sql, rows) => {
     orderCode: r.orderCode || `ORD-${String(r.id).padStart(6, '0')}`,
     quantity: Number(r.quantity),
     totalPrice: Number(r.totalPrice),
-    deliveryStage: Number(r.deliveryStage) || 1,
+    deliveryStage: r.status === 'cancelled' ? 0 : (Number(r.deliveryStage) || 1),
     paymentMethod: r.paymentMethod || 'Yape',
     paymentStatus: r.paymentStatus || 'pending_verification',
     paymentReference: r.paymentReference || null,
     shippingAddress: r.shippingAddress || null,
+    orderSource: r.orderSource || 'online',
+    sellerName: r.sellerName || null,
     product: prodMap.get(r.productId) || null,
     user: userMap.get(r.userId) || null,
   }));
@@ -1093,9 +1276,11 @@ const createPurchasesHandler = async (c) => {
   const paymentReference = body?.paymentReference ? String(body.paymentReference).trim().slice(0, 120) : null;
   const shippingAddress = body?.shippingAddress ? String(body.shippingAddress).trim() : null;
   const orderCode = body?.folio ? String(body.folio).trim().slice(0, 64) : generateOrderCode();
+  const defaultStaffName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
 
   // Flujo POS / Dashboard
   if (directItems && directItems.length > 0) {
+    const sellerName = String(body?.sellerName || defaultStaffName).slice(0, 120);
     const created = [];
     for (const raw of directItems) {
       const pid = parseInt(raw.productId, 10);
@@ -1111,11 +1296,13 @@ const createPurchasesHandler = async (c) => {
         INSERT INTO "purchaseItems" (
           quantity, "totalPrice", status, "orderCode", "paymentMethod",
           "paymentReference", "paymentStatus", "shippingAddress", "deliveryStage",
+          "orderSource", "sellerName",
           "userId", "productId", "createdAt", "updatedAt"
         )
         VALUES (
           ${qty}, ${totalPrice}, 'completed', ${orderCode}, ${paymentMethod},
           ${paymentReference}, 'paid', ${shippingAddress || 'Venta en tienda (POS)'}, 5,
+          'pos', ${sellerName},
           ${user.id}, ${prod.id}, ${now}, ${now}
         )
         RETURNING *
@@ -1151,11 +1338,13 @@ const createPurchasesHandler = async (c) => {
       INSERT INTO "purchaseItems" (
         quantity, "totalPrice", status, "orderCode", "paymentMethod",
         "paymentReference", "paymentStatus", "shippingAddress", "deliveryStage",
+        "orderSource", "sellerName",
         "userId", "productId", "createdAt", "updatedAt"
       )
       VALUES (
         ${qty}, ${totalPrice}, 'pending', ${orderCode}, ${paymentMethod},
         ${paymentReference}, ${paymentStatus}, ${shippingAddress || 'Recojo en tienda / Por coordinar'}, ${deliveryStage},
+        'online', NULL,
         ${user.id}, ${item.product.id}, ${now}, ${now}
       )
       RETURNING *
@@ -1200,6 +1389,8 @@ app.get('/tracking/:orderCode', async (c) => {
   return c.json({
     orderCode: first.orderCode,
     status: first.status,
+    orderSource: first.orderSource,
+    sellerName: first.sellerName,
     paymentMethod: first.paymentMethod,
     paymentStatus: first.paymentStatus,
     paymentReference: first.paymentReference,
@@ -1247,15 +1438,39 @@ app.put('/purchaseItems/:id', verifyJWT, async (c) => {
   const now = new Date().toISOString();
 
   const nextStatus = body.status !== undefined ? body.status : cur.status;
-  const nextPaymentStatus = body.paymentStatus !== undefined ? body.paymentStatus : cur.paymentStatus;
+  const isCancelling = nextStatus === 'cancelled';
+  const nextPaymentStatus =
+    body.paymentStatus !== undefined
+      ? body.paymentStatus
+      : isCancelling
+        ? 'cancelled'
+        : cur.paymentStatus;
   const nextPaymentRef = body.paymentReference !== undefined ? body.paymentReference : cur.paymentReference;
-  const nextStage =
-    body.deliveryStage !== undefined
+  const nextStage = isCancelling
+    ? 0
+    : body.deliveryStage !== undefined
       ? Math.max(1, Math.min(5, parseInt(body.deliveryStage, 10) || 1))
       : cur.deliveryStage;
 
   // Si applyToOrder es true, actualiza todos los ítems del mismo pedido
   if (body.applyToOrder && cur.orderCode) {
+    // Si se cancela por primera vez, devolver el stock al inventario
+    if (isCancelling) {
+      const toRestore = await sql`
+        SELECT id, "productId", quantity, status FROM "purchaseItems"
+        WHERE "orderCode" = ${cur.orderCode} AND status != 'cancelled'
+      `;
+      for (const item of toRestore) {
+        if (item.productId) {
+          await sql`
+            UPDATE "products"
+            SET stock = stock + ${Math.max(1, Number(item.quantity) || 1)}, "updatedAt" = ${now}
+            WHERE id = ${item.productId}
+          `;
+        }
+      }
+    }
+
     const rows = await sql`
       UPDATE "purchaseItems"
       SET
@@ -1268,6 +1483,14 @@ app.put('/purchaseItems/:id', verifyJWT, async (c) => {
       RETURNING *
     `;
     return c.json(await hydratePurchaseRows(sql, rows));
+  }
+
+  if (isCancelling && cur.status !== 'cancelled' && cur.productId) {
+    await sql`
+      UPDATE "products"
+      SET stock = stock + ${Math.max(1, Number(cur.quantity) || 1)}, "updatedAt" = ${now}
+      WHERE id = ${cur.productId}
+    `;
   }
 
   const rows = await sql`

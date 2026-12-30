@@ -18,6 +18,11 @@ const Product = sequelize.define('product', {
         type: DataTypes.TEXT, // Usamos TEXT por si la descripción es muy larga
         allowNull: false
     },
+    barcode: {
+        type: DataTypes.STRING(64),
+        allowNull: true,
+        unique: true
+    },
     // Estas son las columnas físicas que Google indexará rápido
     dimensions: {
         type: DataTypes.STRING,
