@@ -951,34 +951,130 @@ app.delete('/cartItems/:id', verifyJWT, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// PurchaseItems & /purchases alias
+// Payment Methods Catalog (Perú)
 // ---------------------------------------------------------------------------
+const PAYMENT_METHODS = [
+  {
+    id: 'Yape',
+    name: 'Yape',
+    type: 'wallet',
+    description: 'Pago instantáneo escaneando QR o al número Yape',
+    accountLabel: 'Yape Perú',
+    accountValue: '+51 900 001 090',
+    requiresReference: true,
+    instantConfirmation: false,
+    enabled: true,
+  },
+  {
+    id: 'Plin',
+    name: 'Plin',
+    type: 'wallet',
+    description: 'Transferencia rápida sin comisiones (BBVA, Interbank, Scotiabank)',
+    accountLabel: 'Plin Interoperable',
+    accountValue: '+51 900 001 090',
+    requiresReference: true,
+    instantConfirmation: false,
+    enabled: true,
+  },
+  {
+    id: 'Transferencia',
+    name: 'Transferencia Bancaria',
+    type: 'bank',
+    description: 'Depósito o transferencia BCP / CCI interbancario',
+    accountLabel: 'BCP Soles / CCI',
+    accountValue: '123-4567890-0-12 · CCI 00212345678901234567',
+    requiresReference: true,
+    instantConfirmation: false,
+    enabled: true,
+  },
+  {
+    id: 'Tarjeta',
+    name: 'Tarjeta (Visa / Mastercard)',
+    type: 'card',
+    description: 'Débito o crédito con protección antifraude (Culqi / Mercado Pago)',
+    accountLabel: 'Pasarela Segura',
+    accountValue: 'Visa · Mastercard · Amex',
+    requiresReference: false,
+    instantConfirmation: true,
+    enabled: true,
+  },
+  {
+    id: 'Contra Entrega',
+    name: 'Pago Contra Entrega',
+    type: 'cod',
+    description: 'Paga en efectivo o Yape al recibir tu pedido en puerta',
+    accountLabel: 'Al recibir',
+    accountValue: 'Efectivo o Yape en entrega',
+    requiresReference: false,
+    instantConfirmation: false,
+    enabled: true,
+  },
+];
+
+app.get('/payments/methods', (c) => c.json(PAYMENT_METHODS));
+
+// ---------------------------------------------------------------------------
+// PurchaseItems, /purchases alias & /tracking/:orderCode
+// ---------------------------------------------------------------------------
+const generateOrderCode = () => {
+  const now = new Date();
+  const ymd = `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(now.getUTCDate()).padStart(2, '0')}`;
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `ORD-${ymd}-${rand}`;
+};
+
+const hydratePurchaseRows = async (sql, rows) => {
+  if (!rows.length) return [];
+  const productIds = [...new Set(rows.map((r) => r.productId).filter(Boolean))];
+  const userIds = [...new Set(rows.map((r) => r.userId).filter(Boolean))];
+
+  const [prodRows, userRows] = await Promise.all([
+    productIds.length
+      ? sql`SELECT * FROM "products" WHERE id = ANY(${productIds})`
+      : Promise.resolve([]),
+    userIds.length
+      ? sql`SELECT id, "firstName", "lastName", email, role FROM "users" WHERE id = ANY(${userIds})`
+      : Promise.resolve([]),
+  ]);
+
+  const hydratedProducts = await hydrateProducts(sql, prodRows);
+  const prodMap = new Map(hydratedProducts.map((p) => [p.id, p]));
+  const userMap = new Map(userRows.map((u) => [u.id, u]));
+
+  return rows.map((r) => ({
+    ...r,
+    orderCode: r.orderCode || `ORD-${String(r.id).padStart(6, '0')}`,
+    quantity: Number(r.quantity),
+    totalPrice: Number(r.totalPrice),
+    deliveryStage: Number(r.deliveryStage) || 1,
+    paymentMethod: r.paymentMethod || 'Yape',
+    paymentStatus: r.paymentStatus || 'pending_verification',
+    paymentReference: r.paymentReference || null,
+    shippingAddress: r.shippingAddress || null,
+    product: prodMap.get(r.productId) || null,
+    user: userMap.get(r.userId) || null,
+  }));
+};
+
 const getPurchasesHandler = async (c) => {
   const sql = getSql(c);
   const user = c.get('user');
-  const canViewAll =
-    ['admin', 'seller', 'warehouse'].includes(user.role) && c.req.query('all') === 'true';
+  const isStaff = ['admin', 'seller', 'warehouse'].includes(user.role);
+  const canViewAll = isStaff && c.req.query('all') === 'true';
+  const orderCodeParam = c.req.query('orderCode');
 
-  const rows = canViewAll
-    ? await sql`SELECT * FROM "purchaseItems" ORDER BY "createdAt" DESC`
-    : await sql`SELECT * FROM "purchaseItems" WHERE "userId" = ${user.id} ORDER BY "createdAt" DESC`;
+  let rows;
+  if (orderCodeParam) {
+    rows = isStaff
+      ? await sql`SELECT * FROM "purchaseItems" WHERE "orderCode" = ${orderCodeParam} ORDER BY "createdAt" DESC`
+      : await sql`SELECT * FROM "purchaseItems" WHERE "orderCode" = ${orderCodeParam} AND "userId" = ${user.id} ORDER BY "createdAt" DESC`;
+  } else if (canViewAll) {
+    rows = await sql`SELECT * FROM "purchaseItems" ORDER BY "createdAt" DESC`;
+  } else {
+    rows = await sql`SELECT * FROM "purchaseItems" WHERE "userId" = ${user.id} ORDER BY "createdAt" DESC`;
+  }
 
-  if (!rows.length) return c.json([]);
-  const productIds = [...new Set(rows.map((r) => r.productId).filter(Boolean))];
-  const prodRows = productIds.length
-    ? await sql`SELECT * FROM "products" WHERE id = ANY(${productIds})`
-    : [];
-  const hydrated = await hydrateProducts(sql, prodRows);
-  const prodMap = new Map(hydrated.map((p) => [p.id, p]));
-
-  return c.json(
-    rows.map((r) => ({
-      ...r,
-      quantity: Number(r.quantity),
-      totalPrice: Number(r.totalPrice),
-      product: prodMap.get(r.productId) || null,
-    }))
-  );
+  return c.json(await hydratePurchaseRows(sql, rows));
 };
 
 const createPurchasesHandler = async (c) => {
@@ -990,8 +1086,13 @@ const createPurchasesHandler = async (c) => {
   } catch {
     body = {};
   }
+
   const directItems = Array.isArray(body?.items) ? body.items : null;
   const now = new Date().toISOString();
+  const paymentMethod = String(body?.paymentMethod || (directItems ? 'Efectivo' : 'Yape')).slice(0, 40);
+  const paymentReference = body?.paymentReference ? String(body.paymentReference).trim().slice(0, 120) : null;
+  const shippingAddress = body?.shippingAddress ? String(body.shippingAddress).trim() : null;
+  const orderCode = body?.folio ? String(body.folio).trim().slice(0, 64) : generateOrderCode();
 
   // Flujo POS / Dashboard
   if (directItems && directItems.length > 0) {
@@ -1007,8 +1108,16 @@ const createPurchasesHandler = async (c) => {
       const totalPrice = qty * unitPrice;
 
       const inserted = await sql`
-        INSERT INTO "purchaseItems" (quantity, "totalPrice", status, "userId", "productId", "createdAt", "updatedAt")
-        VALUES (${qty}, ${totalPrice}, 'completed', ${user.id}, ${prod.id}, ${now}, ${now})
+        INSERT INTO "purchaseItems" (
+          quantity, "totalPrice", status, "orderCode", "paymentMethod",
+          "paymentReference", "paymentStatus", "shippingAddress", "deliveryStage",
+          "userId", "productId", "createdAt", "updatedAt"
+        )
+        VALUES (
+          ${qty}, ${totalPrice}, 'completed', ${orderCode}, ${paymentMethod},
+          ${paymentReference}, 'paid', ${shippingAddress || 'Venta en tienda (POS)'}, 5,
+          ${user.id}, ${prod.id}, ${now}, ${now}
+        )
         RETURNING *
       `;
       created.push(inserted[0]);
@@ -1020,7 +1129,7 @@ const createPurchasesHandler = async (c) => {
     if (!created.length) {
       return c.json({ message: 'No se encontraron productos válidos para la venta' }, 400);
     }
-    return c.json(created, 201);
+    return c.json(await hydratePurchaseRows(sql, created), 201);
   }
 
   // Flujo Storefront desde carrito
@@ -1030,13 +1139,25 @@ const createPurchasesHandler = async (c) => {
     return c.json({ message: 'El carrito está vacío' }, 400);
   }
 
+  const isInstant = paymentMethod === 'Tarjeta' || paymentMethod === 'MercadoPago' || paymentMethod === 'Culqi';
+  const paymentStatus = isInstant ? 'paid' : 'pending_verification';
+  const deliveryStage = isInstant ? 2 : 1;
+
   const created = [];
   for (const item of validCart) {
     const qty = Math.max(1, Number(item.quantity) || 1);
     const totalPrice = qty * Number(item.product.price);
     const inserted = await sql`
-      INSERT INTO "purchaseItems" (quantity, "totalPrice", status, "userId", "productId", "createdAt", "updatedAt")
-      VALUES (${qty}, ${totalPrice}, 'pending', ${user.id}, ${item.product.id}, ${now}, ${now})
+      INSERT INTO "purchaseItems" (
+        quantity, "totalPrice", status, "orderCode", "paymentMethod",
+        "paymentReference", "paymentStatus", "shippingAddress", "deliveryStage",
+        "userId", "productId", "createdAt", "updatedAt"
+      )
+      VALUES (
+        ${qty}, ${totalPrice}, 'pending', ${orderCode}, ${paymentMethod},
+        ${paymentReference}, ${paymentStatus}, ${shippingAddress || 'Recojo en tienda / Por coordinar'}, ${deliveryStage},
+        ${user.id}, ${item.product.id}, ${now}, ${now}
+      )
       RETURNING *
     `;
     created.push(inserted[0]);
@@ -1046,7 +1167,7 @@ const createPurchasesHandler = async (c) => {
   }
 
   await sql`DELETE FROM "cartItems" WHERE "userId" = ${user.id}`;
-  return c.json(created, 201);
+  return c.json(await hydratePurchaseRows(sql, created), 201);
 };
 
 app.get('/purchaseItems', verifyJWT, getPurchasesHandler);
@@ -1054,40 +1175,116 @@ app.post('/purchaseItems', verifyJWT, createPurchasesHandler);
 app.get('/purchases', verifyJWT, getPurchasesHandler);
 app.post('/purchases', verifyJWT, createPurchasesHandler);
 
+app.get('/tracking/:orderCode', async (c) => {
+  const sql = getSql(c);
+  const orderCode = decodeURIComponent(c.req.param('orderCode')).trim();
+  if (!orderCode) return c.json({ message: 'Código de pedido requerido' }, 400);
+
+  const rows = await sql`
+    SELECT * FROM "purchaseItems"
+    WHERE UPPER("orderCode") = UPPER(${orderCode})
+    ORDER BY id ASC
+  `;
+  if (!rows.length) {
+    return c.json({ message: `No se encontró ningún pedido con el código ${orderCode}` }, 404);
+  }
+
+  const hydrated = await hydratePurchaseRows(sql, rows);
+  const first = hydrated[0];
+  const totalAmount = hydrated.reduce((sum, it) => sum + Number(it.totalPrice || 0), 0);
+  const totalItems = hydrated.reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+  const customerName = first.user
+    ? `${first.user.firstName || ''} ${first.user.lastName || ''}`.trim()
+    : 'Cliente';
+
+  return c.json({
+    orderCode: first.orderCode,
+    status: first.status,
+    paymentMethod: first.paymentMethod,
+    paymentStatus: first.paymentStatus,
+    paymentReference: first.paymentReference,
+    shippingAddress: first.shippingAddress,
+    deliveryStage: first.deliveryStage,
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
+    customerName,
+    totalAmount,
+    totalItems,
+    items: hydrated.map((it) => ({
+      id: it.id,
+      quantity: it.quantity,
+      totalPrice: it.totalPrice,
+      product: it.product,
+    })),
+  });
+});
+
 app.get('/purchaseItems/:id', verifyJWT, async (c) => {
   const sql = getSql(c);
   const user = c.get('user');
   const id = parseInt(c.req.param('id'), 10);
-  const rows =
-    user.role === 'admin'
-      ? await sql`SELECT * FROM "purchaseItems" WHERE id = ${id}`
-      : await sql`SELECT * FROM "purchaseItems" WHERE id = ${id} AND "userId" = ${user.id}`;
+  const isStaff = ['admin', 'seller', 'warehouse'].includes(user.role);
+  const rows = isStaff
+    ? await sql`SELECT * FROM "purchaseItems" WHERE id = ${id}`
+    : await sql`SELECT * FROM "purchaseItems" WHERE id = ${id} AND "userId" = ${user.id}`;
   if (!rows.length) return c.body(null, 404);
-  return c.json(rows[0]);
+  const [hydrated] = await hydratePurchaseRows(sql, rows);
+  return c.json(hydrated);
 });
 
 app.put('/purchaseItems/:id', verifyJWT, async (c) => {
   const sql = getSql(c);
   const user = c.get('user');
   const id = parseInt(c.req.param('id'), 10);
+  const isStaff = ['admin', 'seller', 'warehouse'].includes(user.role);
   const body = (await c.req.json()) || {};
-  const existing =
-    user.role === 'admin'
-      ? await sql`SELECT * FROM "purchaseItems" WHERE id = ${id}`
-      : await sql`SELECT * FROM "purchaseItems" WHERE id = ${id} AND "userId" = ${user.id}`;
+
+  const existing = isStaff
+    ? await sql`SELECT * FROM "purchaseItems" WHERE id = ${id}`
+    : await sql`SELECT * FROM "purchaseItems" WHERE id = ${id} AND "userId" = ${user.id}`;
   if (!existing.length) return c.body(null, 404);
   const cur = existing[0];
+  const now = new Date().toISOString();
+
+  const nextStatus = body.status !== undefined ? body.status : cur.status;
+  const nextPaymentStatus = body.paymentStatus !== undefined ? body.paymentStatus : cur.paymentStatus;
+  const nextPaymentRef = body.paymentReference !== undefined ? body.paymentReference : cur.paymentReference;
+  const nextStage =
+    body.deliveryStage !== undefined
+      ? Math.max(1, Math.min(5, parseInt(body.deliveryStage, 10) || 1))
+      : cur.deliveryStage;
+
+  // Si applyToOrder es true, actualiza todos los ítems del mismo pedido
+  if (body.applyToOrder && cur.orderCode) {
+    const rows = await sql`
+      UPDATE "purchaseItems"
+      SET
+        status = ${nextStatus},
+        "paymentStatus" = ${nextPaymentStatus},
+        "paymentReference" = ${nextPaymentRef},
+        "deliveryStage" = ${nextStage},
+        "updatedAt" = ${now}
+      WHERE "orderCode" = ${cur.orderCode}
+      RETURNING *
+    `;
+    return c.json(await hydratePurchaseRows(sql, rows));
+  }
+
   const rows = await sql`
     UPDATE "purchaseItems"
     SET
       quantity = ${body.quantity !== undefined ? parseInt(body.quantity, 10) : cur.quantity},
       "totalPrice" = ${body.totalPrice !== undefined ? Number(body.totalPrice) : cur.totalPrice},
-      status = ${body.status !== undefined ? body.status : cur.status},
-      "updatedAt" = ${new Date().toISOString()}
+      status = ${nextStatus},
+      "paymentStatus" = ${nextPaymentStatus},
+      "paymentReference" = ${nextPaymentRef},
+      "deliveryStage" = ${nextStage},
+      "updatedAt" = ${now}
     WHERE id = ${id}
     RETURNING *
   `;
-  return c.json(rows[0]);
+  const [hydrated] = await hydratePurchaseRows(sql, rows);
+  return c.json(hydrated);
 });
 
 app.delete('/purchaseItems/:id', verifyJWT, async (c) => {

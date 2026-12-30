@@ -16,6 +16,33 @@ const PurchaseItem = sequelize.define('purchaseItem', {
         allowNull: false,
         defaultValue: 'pending'
     },
+    orderCode: {
+        type: DataTypes.STRING(64),
+        allowNull: true
+    },
+    paymentMethod: {
+        type: DataTypes.STRING(40),
+        allowNull: false,
+        defaultValue: 'Yape'
+    },
+    paymentReference: {
+        type: DataTypes.STRING(120),
+        allowNull: true
+    },
+    paymentStatus: {
+        type: DataTypes.STRING(32),
+        allowNull: false,
+        defaultValue: 'pending_verification'
+    },
+    shippingAddress: {
+        type: DataTypes.TEXT,
+        allowNull: true
+    },
+    deliveryStage: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 1
+    }
 });
 
 module.exports = PurchaseItem;
