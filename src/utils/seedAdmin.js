@@ -2,7 +2,7 @@
 require('dotenv').config();
 const sequelize = require('./connection');
 const User = require('../models/User');
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');
 
 async function seedAdmin() {
   const adminPassword = process.env.ADMIN_PASSWORD;
